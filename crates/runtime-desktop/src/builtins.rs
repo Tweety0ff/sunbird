@@ -79,6 +79,8 @@ const WORD: usize = size_of::<usize>();
 type CollectFn = unsafe extern "C" fn(*mut u8, *mut usize) -> *mut u8;
 type ConvertFn = unsafe extern "C" fn(*mut u8, Word, *const u8, Word, Word) -> *mut u8;
 type LookupFn = unsafe extern "C" fn(*mut u8, Word, Word, *const u8, usize, Word, Word) -> *mut u8;
+type MatcherFn9 =
+   unsafe extern "C" fn(*mut u8, Word, Word, *const u8, usize, Word, Word, Word, Word) -> *mut u8;
 type SubmitFn = unsafe extern "C" fn(*mut u8, Word, u64, *const u8, usize, Word) -> *mut u8;
 type ExecuteFn =
    unsafe extern "C" fn(*mut u8, Word, Word, *const u8, usize, Word, *mut u8) -> *mut u8;
@@ -144,7 +146,8 @@ static CHOICES_FIT: AtomicU8 = AtomicU8::new(UNSURE);
 static IDS_FIT: AtomicU8 = AtomicU8::new(UNSURE);
 
 static COLLECT: OnceLock<CollectFn> = OnceLock::new();
-static MATCHER: OnceLock<LookupFn> = OnceLock::new();
+static MATCHER7: OnceLock<LookupFn> = OnceLock::new();
+static MATCHER9: OnceLock<MatcherFn9> = OnceLock::new();
 static BY_ID: OnceLock<LookupFn> = OnceLock::new();
 static SUBMIT: OnceLock<SubmitFn> = OnceLock::new();
 static EXECUTE: OnceLock<ExecuteFn> = OnceLock::new();
@@ -520,11 +523,17 @@ unsafe fn hook_runs(
    lookup: BuiltinLookup,
    analytics: Callee,
 ) -> bool {
-   // SAFETY: forwarded from the caller.
+   // SAFETY: each matcher detour has the exact argument count located in
+   // Discord's binary, and forwards every argument to the original.
    let hooked = unsafe {
+      let matcher = match code.matcher_args {
+         7 => hook!(image, code.matcher => matcher7, &MATCHER7),
+         9 => hook!(image, code.matcher => matcher9, &MATCHER9),
+         _ => false,
+      };
       [
          hook!(image, code.collect => collect, &COLLECT),
-         hook!(image, code.matcher => matcher, &MATCHER),
+         matcher,
          hook!(image, code.by_id => by_id, &BY_ID),
          hook!(image, submit => submit_detour, &SUBMIT),
          hook!(image, run.execute => execute, &EXECUTE),
@@ -1357,17 +1366,21 @@ unsafe fn text_at<'a>(text: *const u8, len: usize) -> Option<&'a str> {
 }
 
 /// Matches the composer's text to a plugin command, so it shows its options,
-/// and asks for fresh suggestions as an option is typed.
-unsafe extern "C" fn matcher(
+/// and asks for fresh suggestions as an option is typed. The original is a
+/// closure so the 7- and 9-argument ABI shims share exactly the same handling.
+fn matcher_impl<F>(
    out: *mut u8,
    state: Word,
-   channel: Word,
+   _channel: Word,
    text: *const u8,
    len: usize,
    intl: Word,
    intl_vtable: Word,
-) -> *mut u8 {
-   let orig = orig(&MATCHER);
+   original: F,
+) -> *mut u8
+where
+   F: FnOnce() -> *mut u8,
+{
    // SAFETY: the composer's text, `len` bytes.
    let typed = unsafe { text_at(text, len) };
    let found = std::panic::catch_unwind(|| {
@@ -1389,12 +1402,11 @@ unsafe extern "C" fn matcher(
       Some((located, entry, command, rest, section))
    });
    let Ok(Some((located, entry, command, rest, section))) = found else {
-      // SAFETY: forwards the matcher's arguments.
-      return unsafe { orig(out, state, channel, text, len, intl, intl_vtable) };
+      return original();
    };
    let tail = located.code.command_size;
    // SAFETY: `out` holds a whole match: the command, the section's `String`
-   // it owns, the flag byte and the rest of `text`, which outlives it.
+   // it owns, the flag byte and the `&str` after the name, which outlives it.
    unsafe {
       convert(out, state, entry, command, intl, intl_vtable);
       for (index, word) in section.into_iter().enumerate() {
@@ -1405,6 +1417,44 @@ unsafe extern "C" fn matcher(
       write_word(out, tail + 5 * WORD, rest.len());
    }
    out
+}
+
+unsafe extern "C" fn matcher7(
+   out: *mut u8,
+   state: Word,
+   channel: Word,
+   text: *const u8,
+   len: usize,
+   intl: Word,
+   intl_vtable: Word,
+) -> *mut u8 {
+   let original = orig(&MATCHER7);
+   matcher_impl(out, state, channel, text, len, intl, intl_vtable, || {
+      // SAFETY: forwards the original composer's complete 7-argument call.
+      unsafe { original(out, state, channel, text, len, intl, intl_vtable) }
+   })
+}
+
+unsafe extern "C" fn matcher9(
+   out: *mut u8,
+   state: Word,
+   channel: Word,
+   text: *const u8,
+   len: usize,
+   intl: Word,
+   intl_vtable: Word,
+   extra1: Word,
+   extra2: Word,
+) -> *mut u8 {
+   let original = orig(&MATCHER9);
+   matcher_impl(out, state, channel, text, len, intl, intl_vtable, || {
+      // SAFETY: forwards the original composer's complete 9-argument call.
+      unsafe {
+         original(
+            out, state, channel, text, len, intl, intl_vtable, extra1, extra2,
+         )
+      }
+   })
 }
 
 /// What is typed for option `name`: Discord writes `name:value` pills, so the
