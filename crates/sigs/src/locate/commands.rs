@@ -319,6 +319,8 @@ pub struct BuiltinCode {
    /// Option<Matched>`, `Matched` being the command, the section's `String`,
    /// a flag byte, then the `&str` after the name.
    pub matcher:      Callee,
+   /// Integer-class arguments the matcher reads, including its return slot.
+   pub matcher_args: usize,
    /// `by_id(out, state, channel, id, len, intl, intl_vtable) ->
    /// Option<Command>` for a `-{kind}` id.
    pub by_id:        Callee,
@@ -346,12 +348,19 @@ pub fn builtin_code(ix: &Index<'_>, table: &BuiltinTable) -> Found<BuiltinCode> 
    let collected = collect.calls();
    let (convert, make) = convert_of(ix, &collect).ok_or("no built-in command convert")?;
    let (convert, make) = (ix.func(convert)?, ix.func(make)?);
-   let matcher = ix
+   let matcher_func = ix
       .loaders(table.table..table.table + 1)
       .filter(|func| func.start != listing.start && func.calls().contains(&convert.start))
       .one("built-in command matcher")?;
-   let command_size = matched_layout(&matcher.flat_steps())?;
-   let matcher = Callee::of(ix, &matcher);
+   // Newer desktop builds pass two additional words to the composer's matcher.
+   // Keep the accepted ABIs explicit: the detour has matching 7- and 9-argument
+   // entry points and must forward every argument the client supplies.
+   let matcher_args = reached_arity(ix, &matcher_func).unwrap_or(7);
+   if !matches!(matcher_args, 7 | 9) {
+      return Err(format!("built-in command matcher has unsupported argument count {matcher_args}"));
+   }
+   let command_size = matched_layout(&matcher_func.flat_steps())?;
+   let matcher = Callee::of(ix, &matcher_func);
    let id_at = id_field(ix, matcher, command_size)?;
    let by_id = ix
       .funcs(ix.call_sites(convert.start))
@@ -362,16 +371,17 @@ pub fn builtin_code(ix: &Index<'_>, table: &BuiltinTable) -> Found<BuiltinCode> 
    for (func, most, what) in [
       (collect.start, 2, "collect"),
       (make.start, 5, "convert"),
-      (matcher.func, 7, "matcher"),
       (by_id.start, 7, "lookup by id"),
    ] {
       at_most(ix, func, most, what)?;
    }
+   at_most(ix, matcher.func, matcher_args, "matcher")?;
    Ok(BuiltinCode {
       collect: Callee::of(ix, &collect),
       convert: Callee::of(ix, &convert),
       make: Callee::of(ix, &make),
       matcher,
+      matcher_args,
       by_id: Callee::of(ix, &by_id),
       command_size,
       id_at,
