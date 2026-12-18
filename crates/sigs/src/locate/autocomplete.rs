@@ -43,6 +43,8 @@ const STRING: usize = 3 * size_of::<u64>();
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Autocomplete {
    pub build:      usize,
+   /// Integer-class arguments the state builder takes, including its return slot.
+   pub build_args: usize,
    pub state_size: usize,
    pub none:       u32,
    pub trigger:    usize,
@@ -98,14 +100,15 @@ fn copies_returned(ix: &Index<'_>, steps: &[Step], at: usize) -> bool {
          .any(|step| step.op == Op::Move { dst: ret, src: slot })
 }
 
-/// Both x64 builders take twelve integer-class words, including the return
-/// slot. The original slot is saved in the prologue and receives the final
-/// state copy.
+/// Both x64 builders take twelve integer-class words on older builds. Newer
+/// builds may append two more; the runtime has matching detours for both ABIs.
 pub fn autocomplete(ix: &Index<'_>) -> Found<Autocomplete> {
    let func = builder(ix)?;
    let build = func.start;
-   if crate::locate::stack_arity(ix, &func) != Some(12) {
-      return Err("autocomplete builder argument count changed".into());
+   let build_args = crate::locate::stack_arity(ix, &func)
+      .ok_or("autocomplete builder argument count is unavailable")?;
+   if !matches!(build_args, 12 | 14) {
+      return Err(format!("autocomplete builder has unsupported argument count {build_args}"));
    }
    let first = ix.isa.arg(0).ok_or("no return slot")?;
    let steps = seeded_steps(ix, func.flat_steps(), &[(first, 0)]);
@@ -181,6 +184,7 @@ pub fn autocomplete(ix: &Index<'_>) -> Found<Autocomplete> {
    let (label, insert, absent) = labelled_drop(ix, &steps, build, item_size)?;
    Ok(Autocomplete {
       build,
+      build_args,
       state_size,
       none: u32::try_from(none).map_err(|e| e.to_string())?,
       trigger,
