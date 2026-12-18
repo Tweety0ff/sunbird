@@ -355,7 +355,8 @@ pub fn builtin_code(ix: &Index<'_>, table: &BuiltinTable) -> Found<BuiltinCode> 
    // Newer desktop builds pass two additional words to the composer's matcher.
    // Keep the accepted ABIs explicit: the detour has matching 7- and 9-argument
    // entry points and must forward every argument the client supplies.
-   let matcher_args = reached_arity(ix, &matcher_func).unwrap_or(7);
+   let matcher_args = reached_arity(ix, &matcher_func)
+      .ok_or("built-in command matcher argument count is unavailable")?;
    if !matches!(matcher_args, 7 | 9) {
       return Err(format!("built-in command matcher has unsupported argument count {matcher_args}"));
    }
