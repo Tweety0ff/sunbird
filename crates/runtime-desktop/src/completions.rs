@@ -46,6 +46,22 @@ type BuildFn = unsafe extern "C" fn(
    Word,
    Word,
 ) -> *mut u8;
+type BuildFn14 = unsafe extern "C" fn(
+   *mut u8,
+   Word,
+   Word,
+   Word,
+   Word,
+   Word,
+   Word,
+   Word,
+   Word,
+   Word,
+   Word,
+   Word,
+   Word,
+   Word,
+) -> *mut u8;
 
 /// Discord's emoji search keeps its first 20 matches (gbd95647), and plugin
 /// rows stop at as many.
@@ -82,7 +98,8 @@ struct Registration {
 }
 
 static FOUND: OnceLock<Autocomplete> = OnceLock::new();
-static BUILD: OnceLock<BuildFn> = OnceLock::new();
+static BUILD12: OnceLock<BuildFn> = OnceLock::new();
+static BUILD14: OnceLock<BuildFn14> = OnceLock::new();
 static ROWS: RwLock<Vec<Registration>> = RwLock::new(Vec::new());
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -100,28 +117,46 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       },
    };
    let target = found.build;
-   let _ = FOUND.set(found);
-   // SAFETY: the x64 locator verifies the first argument is the return slot and
-   // exactly twelve integer words include it. The native C ABI forwards the
-   // Win64 shadow space and eight stack arguments, or the six SysV stack
-   // arguments, before inspecting out.
-   let Some(orig) = (unsafe {
-      crate::hook::<BuildFn>(
-         image,
-         target,
-         build as *const () as usize,
-         "autocomplete: hook failed",
-      )
-   }) else {
-      return;
+   let hooked = match found.build_args {
+      12 => {
+         // SAFETY: the locator verifies the 12-word ABI and this detour forwards it.
+         unsafe {
+            crate::hook::<BuildFn>(
+               image,
+               target,
+               build12 as *const () as usize,
+               "autocomplete: hook failed",
+            )
+         }
+         .is_some_and(|original| BUILD12.set(original).is_ok())
+      },
+      14 => {
+         // SAFETY: the locator verifies the 14-word ABI and this detour forwards it.
+         unsafe {
+            crate::hook::<BuildFn14>(
+               image,
+               target,
+               build14 as *const () as usize,
+               "autocomplete: hook failed",
+            )
+         }
+         .is_some_and(|original| BUILD14.set(original).is_ok())
+      },
+      _ => false,
    };
-   let _ = BUILD.set(orig);
-   log::info!("autocomplete: hooked {target:#x}");
+   if !hooked {
+      return;
+   }
+   let _ = FOUND.set(found);
+   log::info!("autocomplete: hooked {target:#x} with {} arguments", found.build_args);
 }
 
 pub fn added(completions: WasmCompletions) -> Result<(), UiRefusal> {
    let (alloc, dealloc) = crate::discord::host_allocator();
-   if BUILD.get().is_none() || alloc.is_none() || dealloc.is_none() {
+   if (BUILD12.get().is_none() && BUILD14.get().is_none())
+      || alloc.is_none()
+      || dealloc.is_none()
+   {
       return Err(UiRefusal::NotFoundInThisBuild);
    }
    let rows: Vec<_> = completions
@@ -168,7 +203,23 @@ pub fn removed(id: u64) {
    ACTIVE.store(!all.is_empty(), Ordering::Release);
 }
 
-unsafe extern "C" fn build(
+fn build_impl<F>(out: *mut u8, original: F) -> *mut u8
+where
+   F: FnOnce() -> *mut u8,
+{
+   let ret = original();
+   if ACTIVE.load(Ordering::Acquire)
+      && !out.is_null()
+      && let Some(found) = FOUND.get()
+   {
+      // SAFETY: the builder just built its state in `out`, which its caller
+      // owns on this thread.
+      let _ = std::panic::catch_unwind(|| unsafe { append(found, out) });
+   }
+   ret
+}
+
+unsafe extern "C" fn build12(
    out: *mut u8,
    a1: Word,
    a2: Word,
@@ -182,19 +233,38 @@ unsafe extern "C" fn build(
    a10: Word,
    a11: Word,
 ) -> *mut u8 {
-   // The jump is written just before `BUILD` is set, all before Discord runs.
-   let original = *BUILD.wait();
-   // SAFETY: forwards Discord's arguments to the original builder.
-   let ret = unsafe { original(out, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) };
-   if ACTIVE.load(Ordering::Acquire)
-      && !out.is_null()
-      && let Some(found) = FOUND.get()
-   {
-      // SAFETY: the builder just built its state in `out`, which its caller
-      // owns on this thread.
-      let _ = std::panic::catch_unwind(|| unsafe { append(found, out) });
-   }
-   ret
+   let original = *BUILD12.wait();
+   build_impl(out, || {
+      // SAFETY: forwards Discord's complete 12-argument call.
+      unsafe { original(out, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) }
+   })
+}
+
+unsafe extern "C" fn build14(
+   out: *mut u8,
+   a1: Word,
+   a2: Word,
+   a3: Word,
+   a4: Word,
+   a5: Word,
+   a6: Word,
+   a7: Word,
+   a8: Word,
+   a9: Word,
+   a10: Word,
+   a11: Word,
+   a12: Word,
+   a13: Word,
+) -> *mut u8 {
+   let original = *BUILD14.wait();
+   build_impl(out, || {
+      // SAFETY: forwards Discord's complete 14-argument call.
+      unsafe {
+         original(
+            out, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13,
+         )
+      }
+   })
 }
 
 /// Appends the rows matching an open `:` query to the state at `state`.
