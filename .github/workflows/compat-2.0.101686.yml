@@ -1,0 +1,20 @@
+name: Discord 2.0.101686 compatibility
+on:
+  push:
+    branches:
+      - discord-2.0.101686
+permissions:
+  contents: read
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - name: Test signature locators and desktop runtime
+        run: nix develop --command cargo test --profile dev-fast -p phoenix-sigs -p phoenix-runtime-desktop
+      - name: Build sigscan
+        run: nix develop --command cargo build --profile dev-fast -p sigscan
