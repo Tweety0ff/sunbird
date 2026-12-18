@@ -147,8 +147,9 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    if !hooked {
       return;
    }
+   let build_args = found.build_args;
    let _ = FOUND.set(found);
-   log::info!("autocomplete: hooked {target:#x} with {} arguments", found.build_args);
+   log::info!("autocomplete: hooked {target:#x} with {build_args} arguments");
 }
 
 pub fn added(completions: WasmCompletions) -> Result<(), UiRefusal> {
